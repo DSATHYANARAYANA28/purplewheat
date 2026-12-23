@@ -5,6 +5,7 @@ import { makeFinish } from './finish.js';
 import { grainGeometry, grit, hearth, HUSK_GLSL, mill, mound, pack, rng, stalk, tintGrain } from './models.js';
 
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
+const at = (file) => import.meta.env.BASE_URL + file; // files in public/, wherever the site is hosted
 const C = (h) => new THREE.Color(h);
 
 /* =====================================================================
@@ -264,7 +265,7 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
     t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     return t;
   };
-  const [front, side] = await Promise.all([tex('/img/pack-front.webp'), tex('/img/pack-side.webp')]);
+  const [front, side] = await Promise.all([tex(at('img/pack-front.webp')), tex(at('img/pack-side.webp'))]);
 
   /* light */
   const hemi = new THREE.HemisphereLight('#fff', '#8a6a86', 1.5);
@@ -291,7 +292,7 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
     return t;
   };
-  const [soil, soilN] = await Promise.all([tile('/img/soil-color.webp', true), tile('/img/soil-normal.webp')]);
+  const [soil, soilN] = await Promise.all([tile(at('img/soil-color.webp'), true), tile(at('img/soil-normal.webp'))]);
   const earth = new THREE.MeshLambertMaterial({ map: soil, normalMap: soilN, normalScale: new THREE.Vector2(1.5, 1.5) });
   earth.onBeforeCompile = (sh) => {
     // large soft patches hide the repeat of the scan
@@ -364,13 +365,13 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
   const upgraded = params.has('old') ? null : upgrade().catch((e) => console.warn('Detailed models unavailable, keeping the simple ones.', e));
   const nextFrame = () => new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 60); });
   async function upgrade() {
-    const hdr = await new HDRLoader().loadAsync('/env/belfast_sunset_1k.hdr');
+    const hdr = await new HDRLoader().loadAsync(at('env/belfast_sunset_1k.hdr'));
     const pmrem = new THREE.PMREMGenerator(renderer);
     const env = pmrem.fromEquirectangular(hdr).texture;
     hdr.dispose(); pmrem.dispose();
     const loader = new GLTFLoader();
     const model = async (file, shine) => {
-      const { scene: g } = await loader.loadAsync(`/models/${file}`);
+      const { scene: g } = await loader.loadAsync(at(`models/${file}`));
       const skins = new Set();
       g.traverse((o) => {
         if (!o.isMesh) return;
@@ -396,7 +397,7 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
         chakki.upper = g.getObjectByName('upper');
       }),
       model('hearth.glb', 0.5).then(async (g) => {
-        const [skinC, skinN] = await Promise.all([tex('/img/roti-color.webp'), load.loadAsync('/img/roti-normal.webp')]);
+        const [skinC, skinN] = await Promise.all([tex(at('img/roti-color.webp')), load.loadAsync(at('img/roti-normal.webp'))]);
         chulha.group.children.slice().forEach((o) => o !== chulha.roti && chulha.group.remove(o));
         chulha.group.add(g);
         const coals = g.getObjectByName('coals');
