@@ -1,4 +1,4 @@
-"""The close-up wheat ear and the single grain -> public/models/wheat.glb
+"""The close-up wheat ear and the single grain -> tools/.assets/models/wheat.glb (then compress.py wheat)
 
   tools/.blender/Scripts/python.exe tools/build_wheat.py [preview.png] [quick]
 """

@@ -201,7 +201,7 @@ export const HUSK_GLSL = /* glsl */ `
 /* ---------- pack ---------- */
 /** Height map for a filled bag: crimped seal, tension folds from the corners and soft dents. */
 function creases(w) {
-  const W = w / 2, H = 470;
+  const W = Math.round(w / 2.6), H = 360;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const x = c.getContext('2d');
@@ -212,11 +212,13 @@ function creases(w) {
     const side = Math.min(u, 1 - u);
     const top = Math.exp(-Math.max(0, v - 0.035) * 7), foot = Math.exp(-(1 - v) * 9), edge = Math.exp(-side * 13);
     let h = 0.5 + (noise(u * 3.2, v * 5, w) - 0.5) * 0.16;
-    h += ridge(noise(u * 9 + v * 3, v * 2.6, w + 3)) ** 3 * 0.34 * top;
-    h += ridge(noise(u * 5 - v * 6, v * 9 + u * 3, w + 7)) ** 4 * 0.3 * Math.max(edge, foot);
+    if (top > 0.02) h += ridge(noise(u * 9 + v * 3, v * 2.6, w + 3)) ** 3 * 0.34 * top;
+    if (edge > 0.02 || foot > 0.02) h += ridge(noise(u * 5 - v * 6, v * 9 + u * 3, w + 7)) ** 4 * 0.3 * Math.max(edge, foot);
     h += ridge(noise(u * 4 + v * 5, v * 7 - u * 2, w + 11)) ** 8 * 0.12;
-    if (v < 0.034) h = 0.45 + Math.sin(v * H * 1.15) * 0.3;
-    im.data.set([h * 255, h * 255, h * 255, 255], (j * W + i) * 4);
+    if (v < 0.034) h = 0.45 + Math.sin(v * 540) * 0.3;
+    const o = (j * W + i) * 4;
+    im.data[o] = im.data[o + 1] = im.data[o + 2] = h * 255;
+    im.data[o + 3] = 255;
   }
   x.putImageData(im, 0, 0);
   const t = new THREE.CanvasTexture(c);

@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- Turns tools/.assets/sunset.hdr (tools/compress.py env) into ready-made reflections, so visitors' devices don't have to.
+     With the dev server running open http://localhost:5180/tools/bake-light.html and save the file as public/env/light.hdr -->
+<a id="a" download="light.hdr">working…</a>
+<script type="module">
+import * as THREE from 'three';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+const r = new THREE.WebGLRenderer(), hdr = await new HDRLoader().loadAsync('/tools/.assets/sunset.hdr');
+const gen = new THREE.PMREMGenerator(r);
+gen._setSize = function () { this._cubeSize = 64; }; // three.js would use 256, far finer than soft light on stone needs
+const rt = gen.fromEquirectangular(hdr), gl = r.getContext();
+gl.getExtension('EXT_color_buffer_float');
+// the light is a small cube with one level per roughness: lay its six faces side by side, one level under another
+const sizes = rt.texture.mipmaps.map((m) => m.width), w = sizes[0] * 6, h = sizes.reduce((a, b) => a + b);
+const px = new Float32Array(w * h * 3);
+let top = 0;
+sizes.forEach((n, level) => {
+  for (let face = 0; face < 6; face++) {
+    const part = new Float32Array(n * n * 4);
+    r.setRenderTarget(rt, face, level);
+    gl.readPixels(0, 0, n, n, gl.RGBA, gl.FLOAT, part);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) for (let k = 0; k < 3; k++) px[((top + y) * w + face * n + x) * 3 + k] = part[(y * n + x) * 4 + k];
+  }
+  top += n;
+});
+const out = [...new TextEncoder().encode(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y ${h} +X ${w}\n`)];
+for (let y = 0; y < h; y++) {
+  const row = [[], [], [], []];
+  for (let x = 0; x < w; x++) {
+    const c = [0, 1, 2].map((k) => Math.max(0, px[(y * w + x) * 3 + k])), m = Math.max(...c);
+    const e = m < 1e-9 ? 0 : Math.floor(Math.log2(m)) + 1, f = m < 1e-9 ? 0 : 256 / 2 ** e;
+    c.forEach((v, k) => row[k].push(Math.min(255, Math.round(v * f))));
+    row[3].push(m < 1e-9 ? 0 : e + 128);
+  }
+  out.push(2, 2, w >> 8, w & 255);
+  for (const p of row) for (let x = 0; x < w;) {
+    let n = 1; while (x + n < w && n < 127 && p[x + n] === p[x]) n++;
+    if (n > 2) { out.push(128 + n, p[x]); x += n; continue; }
+    let k = x + 1; while (k < w && k - x < 128 && !(p[k] === p[k + 1] && p[k] === p[k + 2])) k++;
+    out.push(k - x, ...p.slice(x, k)); x = k;
+  }
+}
+window.info = { sizes, max: px.reduce((a, b) => Math.max(a, b)), mean: px.reduce((a, b) => a + b) / px.length, type: rt.texture.type, min: rt.texture.minFilter, mag: rt.texture.magFilter, space: rt.texture.colorSpace };
+window.baked = out;
+a.href = URL.createObjectURL(new Blob([new Uint8Array(out)])); a.textContent = `Save light.hdr (${w} x ${h}, ${out.length >> 10} KB)`;
+</script>

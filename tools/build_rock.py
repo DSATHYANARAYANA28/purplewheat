@@ -1,4 +1,4 @@
-"""The rock the pack stands on -> public/models/rock.glb
+"""The rock the pack stands on -> tools/.assets/models/rock.glb (then compress.py rock)
   tools/.blender/Scripts/python.exe tools/build_rock.py [preview.png] [quick]
 """
 from pwblend import *

@@ -69,9 +69,15 @@ async function start() {
   let world = null;
   try {
     bar(0.08);
-    const { createWorld } = await import('./world.js');
+    const code = import('./world.js');
+    code.catch(() => {});
+    // wake the graphics card while the code is still downloading, once the loader has been painted
+    await new Promise((r) => { requestAnimationFrame(() => setTimeout(r)); setTimeout(r, 200); });
+    const canvas = document.querySelector('#world');
+    const context = canvas.getContext('webgl2', { alpha: true, depth: true, stencil: false, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+    const { createWorld } = await code;
     bar(0.16);
-    world = await createWorld(document.querySelector('#world'), { progress: (n) => bar(0.16 + n * 0.8) });
+    world = await createWorld(canvas, { context, progress: (n) => bar(0.16 + n * 0.8) });
   } catch (e) {
     console.warn('3D scene unavailable, showing the static story.', e);
     root.classList.add('no-gl');
@@ -110,5 +116,7 @@ async function start() {
   };
   requestAnimationFrame(frame);
   requestAnimationFrame(() => root.classList.add('ready'));
+  // let the curtain open undisturbed, then fetch and prepare the later chapters
+  setTimeout(() => world?.later(), 1100);
 }
 start();

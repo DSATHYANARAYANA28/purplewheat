@@ -1,4 +1,4 @@
-"""The chulha: hand-plastered clay stove, burning wood, iron tawa -> public/models/hearth.glb
+"""The chulha: hand-plastered clay stove, burning wood, iron tawa -> tools/.assets/models/hearth.glb (then compress.py hearth)
 and the roti's skin -> public/img/roti-color.webp, roti-normal.webp
 
   tools/.blender/Scripts/python.exe tools/build_hearth.py [preview.png] [quick]

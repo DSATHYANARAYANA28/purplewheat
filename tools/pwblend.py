@@ -210,9 +210,9 @@ def bake_all(HIGH, cull={}, scale={}, rough={}):
 
 
 def export(file):
-    os.makedirs(os.path.join(ROOT, 'public/models'), exist_ok=True)
+    os.makedirs(os.path.join(ROOT, 'tools/.assets/models'), exist_ok=True)
     bpy.ops.object.select_all(action='SELECT')
-    out = os.path.abspath(os.path.join(ROOT, 'public/models', file))
+    out = os.path.abspath(os.path.join(ROOT, 'tools/.assets/models', file))
     bpy.ops.export_scene.gltf(filepath=out, export_format='GLB', use_selection=True, export_image_format='WEBP', export_image_quality=84, export_yup=True)
     log('exported', file, round(os.path.getsize(out) / 1e6, 2), 'MB')
 
@@ -222,7 +222,7 @@ def picture(eye, look, lens=48):
     prev = [a for a in sys.argv[1:] if a.endswith('.png')]
     if prev:
         w = S.world; w.use_nodes = True; nt = w.node_tree
-        e = nt.nodes.new('ShaderNodeTexEnvironment'); e.image = bpy.data.images.load(os.path.abspath(os.path.join(ROOT, 'public/env/belfast_sunset_1k.hdr')))
+        e = nt.nodes.new('ShaderNodeTexEnvironment'); e.image = bpy.data.images.load(os.path.abspath(os.path.join(ROOT, 'tools/.assets/belfast_sunset_1k.hdr')))
         nt.links.new(e.outputs[0], nt.nodes['Background'].inputs[0]); nt.nodes['Background'].inputs[1].default_value = 0.9
         sun = bpy.data.objects.new('sun', bpy.data.lights.new('sun', 'SUN')); sun.data.energy = 3; sun.data.angle = 0.05; sun.data.color = (1, 0.86, 0.7)
         sun.rotation_euler = (math.radians(52), 0, math.radians(38)); S.collection.objects.link(sun)

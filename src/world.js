@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { makeFinish } from './finish.js';
@@ -223,6 +224,32 @@ function makeField(perTile, tile, tiles) {
   return { mesh, u, place, plant, thin, get counts() { return tiers.map((t) => [t.n, t.n * t.mesh.geometry.index.count / 3]); } };
 }
 
+/** A real sunset, worked out in advance for every roughness (tools/bake-light.html), so the visitor's device doesn't have to.
+    The sheet holds a cube's six faces side by side, one roughness level under another. */
+function sunlight(renderer, sheet) {
+  const { data, width, height } = sheet.image, sizes = [];
+  for (let n = width / 6, left = height; left > 0; left -= n, n /= 2) sizes.push(n);
+  let top = 0;
+  const levels = sizes.map((n) => {
+    const faces = Array.from({ length: 6 }, (_, face) => {
+      const part = new Uint16Array(n * n * 4);
+      for (let y = 0; y < n; y++) part.set(data.subarray(((top + y) * width + face * n) * 4, ((top + y) * width + face * n + n) * 4), y * n * 4);
+      return new THREE.DataTexture(part, n, n, THREE.RGBAFormat, THREE.HalfFloatType);
+    });
+    top += n;
+    return faces;
+  });
+  const env = new THREE.CubeTexture(levels[0]);
+  Object.assign(env, { format: THREE.RGBAFormat, type: THREE.HalfFloatType, generateMipmaps: false, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, colorSpace: THREE.LinearSRGBColorSpace, flipY: false });
+  env.mipmaps = levels.slice(1).map((faces) => ({ image: faces.map((image) => ({ image: image.image })) }));
+  env.needsUpdate = true;
+  renderer.initTexture(env);
+  // from here on it looks to three.js like the output of its own PMREMGenerator
+  env.mipmaps = sizes.map((n) => ({ width: n, height: n }));
+  env.isPMREMTexture = env.isRenderTargetTexture = true;
+  return env;
+}
+
 /** Falling grain, flour, steam and fireflies: one shader, positions computed on the GPU. */
 function makeMotes(n, color, size, body, opacity = 1) {
   const g = new THREE.BufferGeometry();
@@ -249,9 +276,9 @@ function makeMotes(n, color, size, body, opacity = 1) {
 }
 
 /* ===================================================================== */
-export async function createWorld(canvas, { progress = () => {} } = {}) {
+export async function createWorld(canvas, { progress = () => {}, context } = {}) {
   const small = Math.min(innerWidth, innerHeight) < 700 || matchMedia('(pointer: coarse)').matches;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, context: context ?? undefined, antialias: true, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   const scene = new THREE.Scene();
@@ -265,6 +292,22 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
     t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     return t;
   };
+  const tile = async (src, srgb) => {
+    const t = await load.loadAsync(src);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(86, 86);
+    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  // Everything the opening shows is requested at once, so nothing waits in line.
+  const params = new URLSearchParams(location.search);
+  const detailed = !params.has('old');
+  const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath(at('draco/')).setWorkerLimit(2));
+  const quiet = (p) => { p.catch(() => {}); return p; }; // failures are reported where the file is used
+  const fetchModel = (file) => quiet(loader.loadAsync(at(`models/${file}`)));
+  const opening = detailed && { hdr: quiet(new HDRLoader().loadAsync(at('env/light.hdr'))), rock: fetchModel('rock.glb'), wheat: fetchModel('wheat.glb') };
+  const soils = quiet(Promise.all([tile(at('img/soil-color.webp'), true), tile(at('img/soil-normal.webp'))]));
   const [front, side] = await Promise.all([tex(at('img/pack-front.webp')), tex(at('img/pack-side.webp'))]);
 
   /* light */
@@ -284,15 +327,7 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
   /* sky, land, field */
   const sky = makeSky();
   const field = small ? makeField(600, 11, 2) : makeField(740, 10, 3);
-  const tile = async (src, srgb) => {
-    const t = await load.loadAsync(src);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(86, 86);
-    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  };
-  const [soil, soilN] = await Promise.all([tile(at('img/soil-color.webp'), true), tile(at('img/soil-normal.webp'))]);
+  const [soil, soilN] = await soils;
   const earth = new THREE.MeshLambertMaterial({ map: soil, normalMap: soilN, normalScale: new THREE.Vector2(1.5, 1.5) });
   earth.onBeforeCompile = (sh) => {
     // large soft patches hide the repeat of the scan
@@ -358,58 +393,47 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
   chulha.group.position.z = FIRE;
   scene.add(chulha.group);
 
-  // Sculpted, baked models (tools/build_*.py) replace the simple stand-ins as they finish downloading.
-  const params = new URLSearchParams(location.search);
-  // The loading screen waits for them, but not for long: on a slow connection the story opens without them.
-  let arrived = 0;
-  const upgraded = params.has('old') ? null : upgrade().catch((e) => console.warn('Detailed models unavailable, keeping the simple ones.', e));
+  // Sculpted, baked models (tools/build_*.py) replace the simple stand-ins as they arrive. The loading screen waits only
+  // for what the opening shows (light, rock, wheat); the chakki and the stove follow once the story is open, see later().
+  let arrived = 0, env = null;
   const nextFrame = () => new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 60); });
+  const report = (done) => done.forEach((d) => d.status === 'rejected' && console.warn('A detailed model is missing, keeping the simple one.', d.reason));
+  const model = async (file, shine, dress = () => {}) => {
+    const { scene: g } = await file;
+    dress(g);
+    const skins = new Set();
+    g.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = o.receiveShadow = true;
+      o.material.envMap = env;
+      o.material.envMapIntensity = shine;
+      for (const t of [o.material.map, o.material.normalMap]) if (t) { t.anisotropy = small ? 4 : 8; skins.add(t); }
+    });
+    // hand textures to the graphics card one per frame, and build shaders in the background
+    for (const t of skins) { await nextFrame(); renderer.initTexture(t); }
+    await renderer.compileAsync(g, camera, scene).catch(() => {});
+    return g;
+  };
+  /** Builds the shaders of what the opening shows, in parallel. Later chapters are set aside so they don't hold it up. */
+  function buildOpening() {
+    const offstage = [ears, hero, drift, chakki.group, chulha.group, flour.mesh, steam.mesh];
+    scene.remove(...offstage);
+    const built = renderer.compileAsync(scene, camera).catch(() => {});
+    scene.add(...offstage);
+    return built;
+  }
   async function upgrade() {
-    const hdr = await new HDRLoader().loadAsync(at('env/belfast_sunset_1k.hdr'));
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const env = pmrem.fromEquirectangular(hdr).texture;
-    hdr.dispose(); pmrem.dispose();
-    const loader = new GLTFLoader();
-    const model = async (file, shine) => {
-      const { scene: g } = await loader.loadAsync(at(`models/${file}`));
-      const skins = new Set();
-      g.traverse((o) => {
-        if (!o.isMesh) return;
-        o.castShadow = o.receiveShadow = true;
-        o.material.envMap = env;
-        o.material.envMapIntensity = shine;
-        for (const t of [o.material.map, o.material.normalMap]) if (t) { t.anisotropy = small ? 4 : 8; skins.add(t); }
-      });
-      // hand textures to the graphics card one per frame, and build shaders in the background
-      for (const t of skins) { await nextFrame(); renderer.initTexture(t); }
-      await renderer.compileAsync(g, camera, scene).catch(() => {});
-      progress((++arrived / 4) * 0.5);
-      return g;
-    };
-    const done = await Promise.allSettled([
-      model('rock.glb', 0.5).then((g) => {
+    env = await opening.hdr.then((sheet) => sunlight(renderer, sheet)).catch((e) => { console.warn('No sunset light.', e); return null; });
+    for (const m of new Set([...bag.material, grainMat, earMat])) { m.envMap = env; m.envMapIntensity = m === grainMat ? 0.4 : 0.24; m.needsUpdate = true; }
+    buildOpening(); // starts while the models are still on their way
+    report(await Promise.allSettled([
+      model(opening.rock, 0.5).then((g) => {
         rock.geometry = new THREE.BufferGeometry();
+        rock.material.visible = false;
         rock.add(g);
+        progress((++arrived / 2) * 0.6);
       }),
-      model('chakki.glb', 0.55).then((g) => {
-        chakki.group.clear();
-        chakki.group.add(g);
-        chakki.upper = g.getObjectByName('upper');
-      }),
-      model('hearth.glb', 0.5).then(async (g) => {
-        const [skinC, skinN] = await Promise.all([tex(at('img/roti-color.webp')), load.loadAsync(at('img/roti-normal.webp'))]);
-        chulha.group.children.slice().forEach((o) => o !== chulha.roti && chulha.group.remove(o));
-        chulha.group.add(g);
-        const coals = g.getObjectByName('coals');
-        coals.material = new THREE.MeshBasicMaterial({ map: coals.material.map });
-        coals.castShadow = false;
-        chulha.embers = coals;
-        chulha.real = true;
-        chulha.roti.material = new THREE.MeshStandardMaterial({ color: '#dccfc6', map: skinC, normalMap: skinN, normalScale: new THREE.Vector2(1.2, 1.2), roughness: 0.88, envMap: env, envMapIntensity: 0.5 });
-        chulha.roti.position.y = 0.81;
-      }),
-      model('wheat.glb', 0.45).then((g) => {
-        const kinds = [g.getObjectByName('ear_a'), g.getObjectByName('ear_b')];
+      model(opening.wheat, 0.45, (g) => {
         g.traverse((o) => {
           if (!o.isMesh) return;
           o.material.side = THREE.DoubleSide;
@@ -426,6 +450,9 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
             };
           }
         });
+      }).then((g) => {
+        const kinds = [g.getObjectByName('ear_a'), g.getObjectByName('ear_b')];
+        earMat.visible = grainMat.visible = false;
         const [near, mid, far, dot] = ['field_near', 'field_mid', 'field_far', 'field_dot'].map((n) => g.getObjectByName(n));
         field.plant({ near: near.geometry, mid: mid.geometry, far: far.geometry, dot: dot.geometry, map: near.material.map, normalMap: near.material.normalMap });
         ears.children.forEach((m, k) => { m.geometry = new THREE.BufferGeometry(); m.add(kinds[k % 2].clone()); });
@@ -435,11 +462,39 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
         big.position.set(0, 0, 0);
         drift.geometry = little.geometry;
         drift.material = little.material;
+        progress((++arrived / 2) * 0.6);
       }),
-    ]);
-    done.forEach((d) => d.status === 'rejected' && console.warn('A detailed model is missing, keeping the simple one.', d.reason));
-    for (const m of new Set([...bag.material, grainMat, earMat])) { m.envMap = env; m.envMapIntensity = m === grainMat ? 0.4 : 0.24; m.needsUpdate = true; }
-    chakki.real = true;
+    ]));
+  }
+  const upgraded = detailed ? upgrade().catch((e) => console.warn('Detailed models unavailable, keeping the simple ones.', e)) : Promise.resolve();
+  async function millAndStove() {
+    await upgraded;
+    report(await Promise.allSettled([
+      model(fetchModel('chakki.glb'), 0.55).then((g) => {
+        chakki.group.clear();
+        chakki.group.add(g);
+        chakki.upper = g.getObjectByName('upper');
+        chakki.real = true;
+      }),
+      model(fetchModel('hearth.glb'), 0.5).then(async (g) => {
+        const [skinC, skinN] = await Promise.all([tex(at('img/roti-color.webp')), load.loadAsync(at('img/roti-normal.webp'))]);
+        const coals = g.getObjectByName('coals');
+        coals.material = new THREE.MeshBasicMaterial({ map: coals.material.map });
+        coals.castShadow = false;
+        const dough = new THREE.MeshStandardMaterial({ color: '#dccfc6', map: skinC, normalMap: skinN, normalScale: new THREE.Vector2(1.2, 1.2), roughness: 0.88, envMap: env, envMapIntensity: 0.5 });
+        // prepare the new surfaces before they go on stage
+        for (const t of [skinC, skinN]) { await nextFrame(); renderer.initTexture(t); }
+        const trial = chulha.roti.clone();
+        trial.material = dough;
+        await renderer.compileAsync(new THREE.Group().add(trial, new THREE.Mesh(coals.geometry, coals.material)), camera, scene).catch(() => {});
+        chulha.group.children.slice().forEach((o) => o !== chulha.roti && chulha.group.remove(o));
+        chulha.group.add(g);
+        chulha.embers = coals;
+        chulha.real = true;
+        chulha.roti.material = dough;
+        chulha.roti.position.y = 0.81;
+      }),
+    ]));
   }
 
   const flour = makeMotes(small ? 1100 : 2600, '#fffaf0', 0.026, `
@@ -603,46 +658,74 @@ export async function createWorld(canvas, { progress = () => {} } = {}) {
   }
 
   if (new URLSearchParams(location.search).has('stats')) window.__world = { renderer, chakki, bag, rock, field, sky, ground, dust, key, get dpr() { return dpr; } };
-  /* Everything heavy happens now, behind the loading screen: visit every chapter once so all shaders, shadows
-     and models are ready, then time a few frames and pick a resolution this device can hold smoothly. */
-  await Promise.race([upgraded, new Promise((r) => setTimeout(r, 7000))]);
-  // build every remaining shader at once, in parallel
-  const hidden = [];
-  scene.traverse((o) => { if (!o.visible) { hidden.push(o); o.visible = true; } });
-  await Promise.race([renderer.compileAsync(scene, camera).catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);
-  hidden.forEach((o) => { o.visible = false; });
-  progress(0.6);
+  const mark = (n) => performance.mark('world:' + n);
+  /* Behind the loading screen: only what the opening shows. Draw it, time it, and pick a resolution this device can hold. */
+  mark('built');
+  await Promise.race([upgraded, new Promise((r) => setTimeout(r, 5000))]);
+  mark('models');
   const gl = renderer.getContext(), px = new Uint8Array(4);
-  const visit = (s) => { render(s, 0, false); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); };
-  const stops = [0, 0.7, 1.1, 1.6, 2.1, 2.7, 3.05, 3.6, 4.1, 4.45, 4.8, 5];
-  for (const [k, s] of stops.entries()) { visit(s); progress(0.6 + ((k + 1) / stops.length) * 0.4); await nextFrame(); }
-  const cost = () => {
-    let worst = 0;
-    for (const s of [0.6, 1.1, 3.1, 4.8]) {
+  const visit = (s, wait = true) => { render(s, 0, false); if (wait) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); };
+  await Promise.race([buildOpening(), new Promise((r) => setTimeout(r, 4000))]);
+  mark('shaders');
+  progress(0.75);
+  for (const [k, s] of [0, 0.7].entries()) { visit(s); progress(0.8 + k * 0.1); await nextFrame(); }
+  const timed = (s) => {
+    let best = Infinity; // the quickest of a few, so a passing hiccup doesn't cost sharpness
+    visit(s);
+    for (let k = 0; k < 3; k++) {
+      const t = performance.now();
       visit(s);
-      let best = Infinity; // the quickest of a few, so a passing hiccup doesn't cost sharpness
-      for (let k = 0; k < 4; k++) {
-        const t = performance.now();
-        visit(s);
-        best = Math.min(best, performance.now() - t);
-      }
-      worst = Math.max(worst, best);
+      best = Math.min(best, performance.now() - t);
     }
-    return worst;
+    return best;
   };
-  const budget = 12.5, first = cost();
+  const budget = 12.5;
+  const sharpness = (ms) => { dpr = Math.max(1, dpr * Math.max(0.7, Math.sqrt(budget / ms))); resize(); };
+  const first = timed(0.6);
   let ms = first;
-  for (let k = 0; k < 3 && ms > budget && dpr > 1; k++) {
-    dpr = Math.max(1, dpr * Math.max(0.7, Math.sqrt(budget / ms)));
-    resize();
-    visit(0);
-    await nextFrame();
-    ms = cost();
-  }
+  for (let k = 0; k < 2 && ms > budget && dpr > 1; k++) { sharpness(ms); visit(0); await nextFrame(); ms = timed(0.6); }
   if (ms > budget) field.thin(Math.max(0.5, budget / ms));
-  if (params.has('stats')) Object.assign(window.__world, { first, ms });
+  mark('timed');
   warming = false;
   last = 0;
   render(0, 0, true);
-  return { render };
+
+  /* Once the story is open: bring in the rest and rehearse every later chapter, one small step at a time, in moments
+     when the page is still. Each step is drawn and then painted over in the same frame, so it is never seen. */
+  const jobs = [];
+  let was = -1, rest = 0;
+  const step = (job, still = 10) => new Promise((done) => jobs.push({ still, run() { job(); done(); } })); // still = frames without scrolling first
+  const rehearse = (stops) => Promise.all(stops.map((s) => step(() => visit(s, false))));
+  async function later() {
+    const cast = detailed ? millAndStove() : null; // starts downloading straight away
+    // shaders build in the background even while someone is scrolling
+    const build = () => renderer.compileAsync(scene, camera).catch(() => {});
+    await build();
+    await rehearse([1.1, 1.6, 2.1]);
+    await cast;
+    await build();
+    await rehearse([2.7, 3.05, 3.6, 4.1, 4.45, 4.8, 5]);
+    // the busiest later scenes may need a slightly softer picture than the opening did
+    let most = 0;
+    for (const s of [1.1, 3.1, 4.8]) await step(() => { most = Math.max(most, timed(s)); }, 50);
+    if (most > budget && dpr > 1) await step(() => sharpness(most), 50);
+    mark('all');
+    if (params.has('stats')) Object.assign(window.__world, { first, ms: most, ready: true });
+  }
+  return {
+    later,
+    render(s, time, still) {
+      rest = Math.abs(s - was) < 0.001 ? rest + 1 : 0;
+      was = s;
+      if (jobs.length && rest > jobs[0].still) {
+        rest = 0;
+        warming = true;
+        const t = last;
+        jobs.shift().run();
+        last = t;
+        warming = false;
+      }
+      render(s, time, still);
+    },
+  };
 }

@@ -1,4 +1,4 @@
-"""The chakki: scanned stone, wear, loose flour and soft shadow -> public/models/chakki.glb
+"""The chakki: scanned stone, wear, loose flour and soft shadow -> tools/.assets/models/chakki.glb (then compress.py chakki)
 
   tools/.blender/Scripts/python.exe tools/build_chakki.py [preview.png] [quick]
 """

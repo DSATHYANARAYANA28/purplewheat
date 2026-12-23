@@ -8,7 +8,7 @@ for name in ('chipped_concrete', 'oak_veneer_01', 'farm_soil', 'clay_plaster'):
     f = files(name)
     for m in ('Diffuse', 'nor_gl', 'Displacement'):
         if m in f: jobs.append((f[m]['2k']['jpg']['url'], f'tools/.assets/{name}_{m}.jpg'))
-jobs.append((files('belfast_sunset')['hdri']['1k']['hdr']['url'], 'public/env/belfast_sunset_1k.hdr'))
+jobs.append((files('belfast_sunset')['hdri']['1k']['hdr']['url'], 'tools/.assets/belfast_sunset_1k.hdr'))
 jobs = [j for j in jobs if not os.path.exists(os.path.join(R, j[1]))]
 def go(j):
     assert j[0].startswith('https://dl.polyhaven.org/'); b = raw(j[0]); open(os.path.join(R, j[1]), 'wb').write(b); return f'{len(b)/1e6:.1f} MB  {j[1]}'
