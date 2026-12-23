@@ -1,11 +1,13 @@
 # Builds the site and publishes it to GitHub Pages on every push to main.
-# Needs Settings > Pages > Source set to "GitHub Actions".
+# Best with Settings > Pages > Source set to "GitHub Actions". While it is still "Deploy from a branch", GitHub also
+# publishes the raw source on each push, so this waits for that to finish and then replaces it.
 name: Publish site
 on:
   push:
     branches: [main]
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -29,5 +31,15 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+      - name: Let GitHub's branch publisher finish first
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 10
+          for i in $(seq 1 36); do
+            left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | select(.path | startswith("dynamic/pages")) | select(.status != "completed")] | length')
+            [ "$left" = "0" ] && break
+            sleep 5
+          done
       - id: deploy
         uses: actions/deploy-pages@v4
